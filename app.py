@@ -314,18 +314,44 @@ with st.sidebar.expander("Opciones del tablero"):
     DEMO = st.toggle("Vista previa de diseño", value=False, key="demo")
     up = st.file_uploader("Cargar Excel de pruebas", type="xlsx")
 with st.sidebar.expander("Datos en vivo (base de la app)", expanded=True):
-    FUENTE = st.radio("Fuente de los datos", ["Excel + base de la app", "Solo base de la app", "Solo Excel"], key="fuente",
+    FUENTE = st.radio("Fuente de los datos", ["Excel + base de la app", "Solo base de la app", "Solo Excel", "Flujo en vivo (App → Pentaho → PostgreSQL)"], key="fuente",
                       help="La base de la app se lee en vivo: un tanque o alerta nuevos aparecen aquí sin tocar ningún archivo.")
-    FUENTE = {"Excel + base de la app": "Excel + base", "Solo base de la app": "Solo base de la app", "Solo Excel": "Solo Excel"}[FUENTE]
+    FUENTE = {"Excel + base de la app": "Excel + base", "Solo base de la app": "Solo base de la app", "Solo Excel": "Solo Excel", "Flujo en vivo (App → Pentaho → PostgreSQL)": "Flujo en vivo"}[FUENTE]
     if st.button("Actualizar ahora", icon=":material/refresh:", width="stretch"): st.cache_data.clear()
     if st.toggle("Actualizar solo cada 30 s", value=False, key="auto_refresh_on"):
         try:
             from streamlit_autorefresh import st_autorefresh
             st_autorefresh(interval=30000, key="auto_refresh")
         except ImportError: st.caption("Falta instalar streamlit-autorefresh.")
+FLUJO_TABLA = "flujo_app.lecturas_app"
+
+@st.cache_data(ttl=30, show_spinner=False)
+def load_flujo():
+    """Cuenta las lecturas en la app y lee la tabla cargada por Pentaho."""
+    out = {"app": None, "dw": None, "err": None}
+    try:
+        con_app = st.connection("app", type="sql")
+        out["app"] = int(con_app.query("SELECT count(*) AS n FROM dash.lecturas_bascula", ttl=0)["n"].iloc[0])
+    except Exception as e:
+        out["err"] = f"App: {type(e).__name__}"
+    try:
+        con_dw = st.connection("postgresql", type="sql")
+        df = con_dw.query(f"SELECT * FROM {FLUJO_TABLA} ORDER BY recorded_at", ttl=0)
+        df["recorded_at"] = pd.to_datetime(df["recorded_at"], errors="coerce")
+        out["dw"] = df
+    except Exception as e:
+        out["err"] = (out["err"] + " · " if out["err"] else "") + f"PostgreSQL: {type(e).__name__}"
+    return out
+
 BASE_X, INFO = (make_demo(), None) if DEMO else load_excel(up if up else DATA / "Plantilla_CloudSense.xlsx")
 APP, APP_ERR = (None, "vista previa") if DEMO else load_app_db()
-D = combinar(BASE_X, APP, FUENTE)
+FLUJO = load_flujo() if FUENTE == "Flujo en vivo" else None
+D = combinar(BASE_X, APP, "Solo base de la app" if FUENTE == "Flujo en vivo" else FUENTE)
+if FLUJO is not None and FLUJO["dw"] is not None and not FLUJO["dw"].empty:
+    f_ = FLUJO["dw"]
+    D["Lecturas_Bascula"] = pd.DataFrame({
+        "id_tanque": f_["tank_id"], "fecha_hora": f_["recorded_at"],
+        "peso_kg": pd.to_numeric(f_["device_weight_g"], errors="coerce") / 1000, "nivel_pct": float("nan")})
 SENS, DE_DW = load_sensores()
 if INFO:
     with st.sidebar.expander("Datos cargados"):
@@ -339,6 +365,9 @@ with st.sidebar.popover("Abrir en el celular", icon=":material/qr_code_2:", widt
         st.image(_b.getvalue(), width=220); st.caption("Escanea el código con la cámara del celular.")
     else: st.caption("Pega el enlace público del tablero y aquí aparecerá su código QR.")
 if DEMO: _fuente_txt = "datos de ejemplo"
+elif FUENTE == "Flujo en vivo":
+    _fuente_txt = ("Flujo en vivo: App → Pentaho → PostgreSQL" if (FLUJO and FLUJO["dw"] is not None and not FLUJO["dw"].empty)
+                   else "Flujo en vivo sin datos cargados aún (ejecuta Flujo_App.kjb)")
 elif APP is not None and FUENTE == "Solo base de la app": _fuente_txt = "base de la app (en vivo)"
 elif APP is not None and FUENTE == "Excel + base": _fuente_txt = ("Excel cargado" if up else "Plantilla_CloudSense.xlsx") + " + base de la app (en vivo)"
 else: _fuente_txt = "Excel cargado" if up else "Plantilla_CloudSense.xlsx"
@@ -851,9 +880,37 @@ def decisiones():
     if c2.button("Cómo se calcula", icon=":material/help:"): explicar()
     eap("Las prioridades se generan solas con los datos cargados; sin datos no se inventan recomendaciones.", "Primero lo urgente, luego lo que requiere atención.", "Asignar un responsable a cada acción y dar seguimiento en el plan.")
 
+
+# ------------------------------------------------------------------ flujo integral (App → Pentaho → PostgreSQL → Dashboard)
+FLUJO_TABLA = "flujo_app.lecturas_app"
+
+def flujo_app():
+    _sec_num[0] = 0
+    header("Flujo integral", "¿Cómo llega una lectura de la app hasta este tablero?")
+    F = load_flujo()
+    df = F["dw"] if F["dw"] is not None else pd.DataFrame()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("1 · App (Laravel)", f"{F['app'] or 0:,}", "lecturas en la base")
+    c2.metric("2 · Pentaho", "App_a_DW", "job Flujo_App.kjb")
+    c3.metric("3 · PostgreSQL", f"{len(df):,}", "filas en flujo_app")
+    c4.metric("4 · Dashboard", "en vivo", "esta página")
+    if F["err"]:
+        st.warning(F["err"])
+    if df.empty:
+        st.info("Aún no hay datos cargados por Pentaho. Ejecuta el job Flujo_App.kjb.")
+        return
+    st.caption(f"Última carga desde la app: {df['recorded_at'].max():%d/%m/%Y %H:%M}")
+    st.subheader("Peso del cilindro (g) según la carga de Pentaho")
+    st.line_chart(df.set_index("recorded_at")["device_weight_g"])
+    st.subheader("Lectura del sensor MQ-6 (analógica)")
+    st.line_chart(df.set_index("recorded_at")["mq6_analog"])
+    st.subheader("Últimas 20 filas cargadas")
+    st.dataframe(df.tail(20), hide_index=True, width="stretch")
+
 PAGES = {"inicio": st.Page(inicio, title="Inicio", icon=":material/home:", default=True),
          "analisis1": st.Page(analisis1, title="Análisis 1 · Descriptivo", icon=":material/bar_chart:", url_path="analisis1"),
          "analisis2": st.Page(analisis2, title="Análisis 2 · Predictivo", icon=":material/trending_up:", url_path="analisis2"),
          "analisis3": st.Page(analisis3, title="Análisis 3 · Fugas", icon=":material/gas_meter:", url_path="analisis3"),
-         "decisiones": st.Page(decisiones, title="Toma de decisiones", icon=":material/checklist:", url_path="decisiones")}
+         "decisiones": st.Page(decisiones, title="Toma de decisiones", icon=":material/checklist:", url_path="decisiones"),
+         "flujo": st.Page(flujo_app, title="Flujo integral", icon=":material/account_tree:", url_path="flujo")}
 st.navigation(list(PAGES.values())).run()
