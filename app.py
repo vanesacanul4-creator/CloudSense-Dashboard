@@ -775,7 +775,10 @@ def solicitudes_gas():
     cnt = so.groupby("estado", as_index=False).size()
     b.plotly_chart(style(px.bar(cnt, x="estado", y="size", color="estado", color_discrete_map=ESTADO_SOL, title="Solicitudes por estado", labels={"size": "Solicitudes", "estado": "Estado"}).update_layout(showlegend=False).update_yaxes(dtick=1), 420), width="stretch")
     sec("Detalle de las solicitudes")
-    mineria.tabla(v.sort_values("fecha_solicitud", ascending=False)[["id_solicitud", "cliente", "estado", "fecha_solicitud", "nivel_pct", "zona", "direccion"]].rename(columns={
+    _det = v.sort_values("fecha_solicitud", ascending=False)[["id_solicitud", "cliente", "estado", "fecha_solicitud", "nivel_pct", "zona", "direccion"]].copy()
+    _det["nivel_pct"] = _det["nivel_pct"].map(lambda x: f"{x:.0f}" if pd.notna(x) else "Sin especificar")
+    _det[["cliente", "zona", "direccion"]] = _det[["cliente", "zona", "direccion"]].fillna("Sin especificar")
+    mineria.tabla(_det.rename(columns={
         "id_solicitud": "Solicitud", "cliente": "Cliente", "estado": "Estado", "fecha_solicitud": "Solicitada", "nivel_pct": "Nivel al pedir (%)", "zona": "Zona", "direccion": "Dirección"}))
 
 def analisis3():
