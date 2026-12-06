@@ -102,6 +102,37 @@ def bloque(M, sec, kpi_card, style, eap, colores):
         st.markdown("**Dónde se equivoca el modelo**"); tabla(t)
     with st.expander("Corridas registradas en la bodega"):
         tabla(M["modelos"])
+    # --- Interpretación (agregado) ---
+    sec("Interpretación")
+    st.markdown(
+        "Para clasificar el tipo de lectura de la matriz de sensores MQ "
+        "(**NoGas, Perfume, Smoke y Mixture**) se probaron **tres modelos** en Orange, "
+        "evaluados con **validación cruzada de 10 pliegues (estratificada)** sobre las mismas "
+        "6,320 lecturas y los 7 sensores (MQ-2, MQ-3, MQ-5, MQ-6, MQ-7, MQ-8, MQ-135):"
+    )
+    st.markdown(
+        "- **Random Forest** — conjunto de árboles de decisión; referencia robusta que capta relaciones no lineales entre los sensores.\n"
+        "- **k-Nearest Neighbors (kNN)** — clasifica cada lectura por su parecido con las lecturas ya conocidas; encaja con la idea de una \"huella\" de cada gas en los sensores.\n"
+        "- **Regresión logística** — modelo lineal, usado como línea base sencilla para comparar."
+    )
+    _comp = pd.DataFrame({
+        "Modelo": ["Random Forest", "kNN", "Regresión logística"],
+        "Exactitud": ["97.5 %", "97.4 %", "84.9 %"],
+        "F1": ["0.975", "0.974", "0.849"],
+        "AUC": ["0.997", "0.997", "0.962"],
+    })
+    tabla(_comp)
+    st.markdown(
+        "**Por qué kNN fue el elegido.** Random Forest y kNN quedaron prácticamente empatados "
+        "(≈97.5 % de exactitud y AUC 0.997), muy por encima de la regresión logística (84.9 %). "
+        "Al comparar por el área bajo la curva ROC, la diferencia entre Random Forest y kNN resultó "
+        "**no significativa** (probabilidad 0.57 vs 0.43, casi un volado), así que estadísticamente son equivalentes. "
+        "Entre dos modelos equivalentes se eligió **kNN** por ser el más **simple y transparente**: clasifica por "
+        "semejanza con lecturas conocidas, se explica fácil y se ajusta de forma natural al problema (cada gas deja "
+        "una huella en los sensores), evitando la mayor complejidad y el riesgo de sobreajuste de un conjunto de árboles. "
+        "La regresión logística se descartó por su desempeño claramente menor, típico de un modelo lineal ante datos no lineales."
+    )
+    # --- fin Interpretación ---
     peor = a["rec"].idxmin()
     eap(f"El modelo {m['algoritmo']} clasifica el tipo de lectura de la matriz de sensores MQ con {exa:.1%} de exactitud.",
         f"La clase más difícil es {peor} (recall {a['rec'].min():.1%}); " + ("las demás se detectan casi sin error." if a["rec"].drop(peor).min() >= .99 else "revisar también el resto de clases."),
