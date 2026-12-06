@@ -343,15 +343,38 @@ def load_flujo():
         out["err"] = (out["err"] + " · " if out["err"] else "") + f"PostgreSQL: {type(e).__name__}"
     return out
 
+FLUJO_VISTAS = {"Tanques": "tanques", "Reabastecimientos": "reabastecimientos", "Lecturas_Bascula": "lecturas_bascula", "Fugas": "fugas"}
+
+@st.cache_data(ttl=30, show_spinner=False)
+def load_flujo_db():
+    """Lee del almacén (flujo_app.*) las mismas hojas que la base de la app. Devuelve (hojas, None) o (None, motivo)."""
+    try:
+        con = st.connection("postgresql", type="sql")
+        out = {}
+        for hoja, tabla in FLUJO_VISTAS.items():
+            df = con.query(f"SELECT * FROM flujo_app.{tabla}", ttl=0).reindex(columns=SHEETS[hoja])
+            if hoja == "Fugas":
+                df["atendida"] = df["atendida"].astype(str).str.lower().map({"true": 1, "t": 1, "1": 1, "false": 0, "f": 0, "0": 0})
+            for c in NUMERICAS[hoja]: df[c] = pd.to_numeric(df[c], errors="coerce")
+            out[hoja] = df
+        out = _fechas(out)
+        sol = con.query("SELECT * FROM flujo_app.solicitudes", ttl=0).reindex(columns=SOL_COLS)
+        for c in ("horas_entrega", "nivel_pct", "gas_kg", "latitud", "longitud"): sol[c] = pd.to_numeric(sol[c], errors="coerce")
+        for c in ("fecha_solicitud", "fecha_actualizacion"): sol[c] = pd.to_datetime(sol[c], errors="coerce")
+        out["Solicitudes"] = sol
+        return out, None
+    except Exception as e:
+        return None, type(e).__name__
+
 BASE_X, INFO = (make_demo(), None) if DEMO else load_excel(up if up else DATA / "Plantilla_CloudSense.xlsx")
 APP, APP_ERR = (None, "vista previa") if DEMO else load_app_db()
 FLUJO = load_flujo() if FUENTE == "Flujo en vivo" else None
-D = combinar(BASE_X, APP, "Solo base de la app" if FUENTE == "Flujo en vivo" else FUENTE)
-if FLUJO is not None and FLUJO["dw"] is not None and not FLUJO["dw"].empty:
-    f_ = FLUJO["dw"]
-    D["Lecturas_Bascula"] = pd.DataFrame({
-        "id_tanque": f_["tank_id"], "fecha_hora": f_["recorded_at"],
-        "peso_kg": pd.to_numeric(f_["device_weight_g"], errors="coerce") / 1000, "nivel_pct": float("nan")})
+if FUENTE == "Flujo en vivo":
+    _fl, _fl_err = load_flujo_db()
+    if _fl is None: FLUJO["err"] = (FLUJO.get("err") or "") + f" · Almacén: {_fl_err}"
+    D = combinar(BASE_X, _fl, "Solo base de la app")
+else:
+    D = combinar(BASE_X, APP, FUENTE)
 SENS, DE_DW = load_sensores()
 if INFO:
     with st.sidebar.expander("Datos cargados"):
@@ -902,7 +925,7 @@ def flujo_app():
     st.caption(f"Última carga desde la app: {df['recorded_at'].max():%d/%m/%Y %H:%M}")
     st.subheader("Peso del cilindro (g) según la carga de Pentaho")
     st.line_chart(df.set_index("recorded_at")["device_weight_g"])
-    st.subheader("Lectura del sensor MQ-6 (analógica)")
+    st.subheader("Lectura del sensor MQ-2 (analógica)")
     st.line_chart(df.set_index("recorded_at")["mq6_analog"])
     st.subheader("Últimas 20 filas cargadas")
     st.dataframe(df.tail(20), hide_index=True, width="stretch")
