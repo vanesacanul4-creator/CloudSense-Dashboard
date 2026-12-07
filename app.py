@@ -734,6 +734,33 @@ def analisis2():
         x1 = g["fecha_hora"].max(); fig.add_trace(go.Scatter(x=[x1, x1 + pd.Timedelta(days=float(dias2))], y=[r["peso_actual_kg"], reserva_kg], name="Proyección", line=dict(color=TERRACOTA, dash="dash", width=3)))
         fig.add_hline(y=reserva_kg, line_dash="dot", line_color=BRICK, annotation_text="Reserva mínima")
     c3.plotly_chart(style(fig.update_layout(title=f"Peso del tanque {t} y proyección de agotamiento", yaxis_title="kg"), 320), width="stretch")
+    sec("Simulador: consumo por tipo de tanque")
+    st.markdown('<div class="nota"><b>¿Qué es esto?</b> Mueve el consumo inusual y observa cómo cambia el gasto diario y los días restantes de cada tipo de tanque. El consumo normal se <b>estima</b> a partir de la capacidad, calibrado con el ritmo real medido en los tanques con báscula.</div>', unsafe_allow_html=True)
+    inus = st.slider("Consumo inusual (%)", -50, 150, 0, 5, key="sim_inusual", help="0 = consumo normal estimado. Súbelo para simular más gasto del habitual (por ejemplo una fuga o más uso).")
+    _cal = res.dropna(subset=["consumo_kg_dia", "capacidad_kg"])
+    _cal = _cal[(_cal["capacidad_kg"] > 0) & (_cal["consumo_kg_dia"] > 0)]
+    rate = float((_cal["consumo_kg_dia"] / _cal["capacidad_kg"]).mean()) if len(_cal) else 0.03
+    factor = 1 + inus / 100
+    TIPOS_CAP = {"Doméstico": 30, "Comercial": 100, "Industrial": 300}
+    sim = pd.DataFrame([{"Tipo": _tp, "Capacidad (kg)": _cap,
+        "Consumo normal (kg/día)": round(rate * _cap, 2),
+        "Consumo ajustado (kg/día)": round(rate * _cap * factor, 2),
+        "Días restantes": round((_cap - reserva / 100 * _cap) / (rate * _cap * factor), 1) if rate * _cap * factor > 0 else np.nan,
+        "Estado": estado_de((_cap - reserva / 100 * _cap) / (rate * _cap * factor), rojo, amar) if rate * _cap * factor > 0 else "Sin consumo"}
+        for _tp, _cap in TIPOS_CAP.items()])
+    sa, sb = st.columns(2)
+    _fbar = px.bar(sim, x="Tipo", y="Consumo ajustado (kg/día)", color="Estado", color_discrete_map=ESTADO_COL, text_auto=".1f", title="Consumo diario estimado por tipo (kg/día)", category_orders={"Estado": ["Crítico", "Atención", "Normal"]})
+    sa.plotly_chart(style(_fbar, 340), width="stretch")
+    sa.caption("Cómo leerlo: cada barra es un tipo de tanque. Entre más alta, más kilos de gas gasta al día con el consumo actual.")
+    _xs = np.arange(-50, 151, 5)
+    _ys = [(1 - reserva / 100) / (rate * (1 + _x / 100)) if rate * (1 + _x / 100) > 0 else np.nan for _x in _xs]
+    _ynow = (1 - reserva / 100) / (rate * factor) if rate * factor > 0 else np.nan
+    _fcur = go.Figure(go.Scatter(x=_xs, y=_ys, mode="lines", line=dict(color=TERRACOTA, width=3), name="Autonomía"))
+    _fcur.add_trace(go.Scatter(x=[inus], y=[_ynow], mode="markers", marker=dict(size=14, color=NAVY), name="Consumo actual"))
+    sb.plotly_chart(style(_fcur.update_layout(title="Días restantes desde lleno vs. consumo inusual", xaxis_title="Consumo inusual (%)", yaxis_title="Días restantes"), 340), width="stretch")
+    sb.caption("Cómo leerlo: si el consumo sube (hacia la derecha), la autonomía baja. El punto azul es el consumo que elegiste. La autonomía desde lleno es parecida entre tipos; lo que cambia es cuántos kilos gasta cada uno al día.")
+    mineria.tabla(sim.style.map(color_estado, subset=["Estado"]))
+    st.caption(f"Estimación: ritmo de {rate * 100:.1f}% de la capacidad por día, calibrado con los tanques que sí tienen báscula. Son valores aproximados para ilustrar el comportamiento, no mediciones reales de cada tipo.")
     eap("Con la báscula se mide cuánto gas pierde el tanque por día; ese ritmo permite proyectar cuándo se acaba.", "Días restantes = (peso actual - reserva) / consumo diario. El simulador muestra el efecto de un cambio de consumo.",
         "Programar primero los tanques críticos y agrupar las rutas por zona.")
 
