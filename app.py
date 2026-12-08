@@ -492,25 +492,35 @@ def _encuadre(mapa, df):
     if ((p["latitud"] - 21.143).abs() > .08).any() or ((p["longitud"] + 88.15).abs() > .08).any():
         mapa.fit_bounds([[p["latitud"].min(), p["longitud"].min()], [p["latitud"].max(), p["longitud"].max()]], max_zoom=15)
 
-def predecir(tanques, lect, reserva_pct, rojo, amar, ventana):
+def predecir(tanques, lect, reserva_pct, rojo, amar, ventana, ritmo_def=0.03, horas_min=6):
+    """Predice por tanque. Con historial suficiente (>=3 lecturas en >=6 h) el consumo se MIDE con una recta;
+    si el tanque se acaba de subir a la báscula, el consumo se ESTIMA (3 % de la capacidad por día) para dar fecha desde la primera lectura."""
     filas = []
     for tid, g in lect.dropna(subset=["fecha_hora", "peso_kg"]).sort_values("fecha_hora").groupby("id_tanque"):
         g = g[g["fecha_hora"] >= g["fecha_hora"].max() - pd.Timedelta(days=ventana)]
-        if len(g) < 3: continue
+        if g.empty: continue
         subida = g["peso_kg"].diff() > 0.5
         if subida.any(): g = g.loc[subida[subida].index[-1]:]
-        if len(g) < 3: continue
-        t = (g["fecha_hora"] - g["fecha_hora"].iloc[0]).dt.total_seconds() / 86400
-        pend, _ = np.polyfit(t, g["peso_kg"], 1)
         row = tanques.loc[tanques["id_tanque"] == tid]
         cap = float(row["capacidad_kg"].iloc[0]) if len(row) and pd.notna(row["capacidad_kg"].iloc[0]) else np.nan
         zona = row["zona"].iloc[0] if len(row) else None
-        consumo = -pend; peso = float(g["peso_kg"].iloc[-1]); reserva = reserva_pct / 100 * cap if cap == cap else 0
-        dias = max((peso - reserva) / consumo, 0.0) if consumo > 0 else np.inf
+        peso = max(float(g["peso_kg"].iloc[-1]), 0.0)
+        horas = (g["fecha_hora"].iloc[-1] - g["fecha_hora"].iloc[0]).total_seconds() / 3600
+        consumo, metodo = np.nan, "Estimado"
+        if len(g) >= 3 and horas >= horas_min:
+            t = (g["fecha_hora"] - g["fecha_hora"].iloc[0]).dt.total_seconds() / 86400
+            pend, _ = np.polyfit(t, g["peso_kg"], 1)
+            if -pend > 0: consumo, metodo = -pend, "Medido"
+        base = cap if cap == cap and cap > 0 else float(g["peso_kg"].max())
+        if not consumo > 0: consumo = ritmo_def * base if base > 0 else np.nan
+        reserva = reserva_pct / 100 * cap if cap == cap else 0
+        if peso < 0.5: dias = 0.0
+        else: dias = max((peso - reserva) / consumo, 0.0) if consumo > 0 else np.inf
         fin = np.isfinite(dias)
         filas.append(dict(id_tanque=tid, zona=zona, estado=estado_de(dias, rojo, amar) if fin else "Sin consumo", dias_restantes=round(dias, 1) if fin else np.nan,
                           fecha_agotamiento=(g["fecha_hora"].iloc[-1] + pd.Timedelta(days=dias)).date() if fin else None,
-                          nivel_pct=round(peso / cap * 100, 1) if cap == cap else np.nan, peso_actual_kg=round(peso, 1), consumo_kg_dia=round(consumo, 2), lecturas=len(g), capacidad_kg=cap))
+                          nivel_pct=round(min(max(peso / cap * 100, 0), 100), 1) if cap == cap and cap > 0 else np.nan, peso_actual_kg=round(peso, 1),
+                          consumo_kg_dia=round(consumo, 2) if consumo == consumo else np.nan, lecturas=len(g), capacidad_kg=cap, metodo=metodo))
     return pd.DataFrame(filas).sort_values("dias_restantes", na_position="last").reset_index(drop=True) if filas else pd.DataFrame()
 
 # ------------------------------------------------------------------ páginas
@@ -734,10 +744,11 @@ def analisis2():
         x1 = g["fecha_hora"].max(); fig.add_trace(go.Scatter(x=[x1, x1 + pd.Timedelta(days=float(dias2))], y=[r["peso_actual_kg"], reserva_kg], name="Proyección", line=dict(color=TERRACOTA, dash="dash", width=3)))
         fig.add_hline(y=reserva_kg, line_dash="dot", line_color=BRICK, annotation_text="Reserva mínima")
     c3.plotly_chart(style(fig.update_layout(title=f"Peso del tanque {t} y proyección de agotamiento", yaxis_title="kg"), 320), width="stretch")
+    if r["metodo"] == "Estimado": st.caption("Consumo estimado: el tanque tiene pocas lecturas recientes en la báscula. En cuanto acumule unas horas de pesadas, el consumo pasa a ser medido.")
     sec("Simulador: consumo por tipo de tanque")
     st.markdown('<div class="nota"><b>¿Qué es esto?</b> Mueve el consumo inusual y observa cómo cambia el gasto diario y los días restantes de cada tipo de tanque. El consumo normal se <b>estima</b> a partir de la capacidad, calibrado con el ritmo real medido en los tanques con báscula.</div>', unsafe_allow_html=True)
     inus = st.slider("Consumo inusual (%)", -50, 150, 0, 5, key="sim_inusual", help="0 = consumo normal estimado. Súbelo para simular más gasto del habitual (por ejemplo una fuga o más uso).")
-    _cal = res.dropna(subset=["consumo_kg_dia", "capacidad_kg"])
+    _cal = res[res["metodo"] == "Medido"].dropna(subset=["consumo_kg_dia", "capacidad_kg"])
     _cal = _cal[(_cal["capacidad_kg"] > 0) & (_cal["consumo_kg_dia"] > 0)]
     rate = float((_cal["consumo_kg_dia"] / _cal["capacidad_kg"]).mean()) if len(_cal) else 0.03
     factor = 1 + inus / 100
